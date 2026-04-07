@@ -1,9 +1,12 @@
 #!/usr/bin/env bun
 
 /**
- * OpenRouter cost tracking statusline for Claude Code
+ * Cost tracking statusline for Claude Code
  *
- * Displays: dir (branch) | model - $cost
+ * Displays: dir (branch) | model - $cost 45k/200k (23%)
+ *
+ * Uses native cost tracking from Claude Code's statusline input.
+ * Falls back to OpenRouter API if OPENROUTER_API_KEY is set.
  *
  * Setup: Add to your ~/.claude/settings.json:
  * {
@@ -12,8 +15,6 @@
  *     "command": "bun /path/to/statusline.ts"
  *   }
  * }
- *
- * Requires: OPENROUTER_API_KEY, ANTHROPIC_AUTH_TOKEN, or ANTHROPIC_API_KEY set to your OpenRouter API key
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -23,6 +24,26 @@ interface StatuslineInput {
   session_id: string;
   transcript_path: string;
   cwd: string;
+  workspace: {
+    current_dir: string;
+  };
+  model: {
+    id: string;
+    display_name: string;
+  };
+  cost: {
+    total_cost_usd: number;
+    total_duration_ms: number;
+  };
+  context_window: {
+    context_window_size: number;
+    used_percentage: number | null;
+    current_usage: {
+      input_tokens: number;
+      cache_creation_input_tokens: number;
+      cache_read_input_tokens: number;
+    } | null;
+  };
 }
 
 interface GenerationData {
@@ -106,7 +127,6 @@ function loadState(statePath: string): State {
 
     const parsed = JSON.parse(content);
 
-    // Validate state shape
     if (!Array.isArray(parsed.seen_ids)) {
       return defaultState;
     }
@@ -130,29 +150,18 @@ function shortModelName(model: string): string {
 }
 
 async function main(): Promise<void> {
-  const apiKey = process.env.OPENROUTER_API_KEY ?? process.env.ANTHROPIC_AUTH_TOKEN ?? process.env.ANTHROPIC_API_KEY ?? '';
-
-  if (!apiKey) {
-    process.stdout.write(
-      'Set OPENROUTER_API_KEY, ANTHROPIC_AUTH_TOKEN, or ANTHROPIC_API_KEY to use the OpenRouter statusline',
-    );
-    return;
-  }
+  const openRouterKey = process.env.OPENROUTER_API_KEY ?? '';
 
   let inputData = '';
   for await (const chunk of process.stdin) {
     inputData += chunk;
   }
 
-  const input = JSON.parse(inputData);
-  const session_id = input?.session_id;
-  const transcript_path = input?.transcript_path;
-  const cwd = input?.cwd ?? process.cwd();
-
-  if (typeof session_id !== 'string' || typeof transcript_path !== 'string') {
-    process.stdout.write('Invalid statusline input');
-    return;
-  }
+  const input: StatuslineInput = JSON.parse(inputData);
+  const cwd = input?.cwd ?? input?.workspace?.current_dir ?? process.cwd();
+  const ctxWindow = input?.context_window;
+  const nativeCost = input?.cost?.total_cost_usd;
+  const model = input?.model?.display_name || input?.model?.id || '';
 
   // Get directory name and git branch
   const dirName = cwd.split('/').pop() ?? cwd;
@@ -163,33 +172,50 @@ async function main(): Promise<void> {
     // Not a git repo
   }
 
-  const statePath = `/tmp/claude-openrouter-cost-${session_id}.json`;
-  const state = loadState(statePath);
+  let totalCost = nativeCost ?? 0;
 
-  const allIds = extractGenerationIds(transcript_path);
-  const seenSet = new Set(state.seen_ids);
-  const newIds = allIds.filter((id) => !seenSet.has(id));
+  // Use OpenRouter mode if we have an OpenRouter key (for more accurate per-turn costs)
+  if (openRouterKey && input?.session_id && input?.transcript_path) {
+    const statePath = `/tmp/claude-cost-${input.session_id}.json`;
+    const state = loadState(statePath);
 
-  for (const id of newIds) {
-    const gen = await fetchGeneration(id, apiKey);
+    const allIds = extractGenerationIds(input.transcript_path);
+    const seenSet = new Set(state.seen_ids);
+    const newIds = allIds.filter((id) => !seenSet.has(id));
 
-    if (!gen) {
-      continue;
+    for (const id of newIds) {
+      const gen = await fetchGeneration(id, openRouterKey);
+
+      if (!gen) {
+        continue;
+      }
+      state.total_cost += gen.total_cost ?? 0;
+
+      if (gen.model) {
+        state.last_model = gen.model;
+      }
+
+      state.seen_ids.push(id);
     }
-    state.total_cost += gen.total_cost ?? 0;
 
-    if (gen.model) {
-      state.last_model = gen.model;
-    }
-
-    state.seen_ids.push(id);
+    saveState(statePath, state);
+    totalCost = state.total_cost;
   }
 
-  saveState(statePath, state);
-
-  const shortModel = shortModelName(state.last_model);
   const location = gitBranch ? `${dirName} (${gitBranch})` : dirName;
-  process.stdout.write(`${location} | ${shortModel} - $${state.total_cost.toFixed(4)}`);
+  const shortModel = shortModelName(model);
+
+  let ctxStr = '';
+  if (ctxWindow && ctxWindow.used_percentage != null) {
+    const max = ctxWindow.context_window_size;
+    const pct = ctxWindow.used_percentage;
+    const used = Math.round((pct / 100) * max);
+    const usedK = (used / 1000).toFixed(1);
+    const maxK = (max / 1000).toFixed(0);
+    ctxStr = ` ${usedK}k/${maxK}k (${pct.toFixed(0)}%)`;
+  }
+
+  process.stdout.write(`${location} | ${shortModel} - $${totalCost.toFixed(4)}${ctxStr}`);
 }
 
 main().catch((err) => {
