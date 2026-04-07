@@ -1,0 +1,15 @@
+{
+  "enabledPlugins": {
+    "rust-analyzer-lsp@claude-plugins-official": true
+  },
+  "effortLevel": "medium",
+  "voiceEnabled": true,
+  "skipDangerousModePermissionPrompt": true,
+  "statusLine": {
+    "type": "command",
+    "command": "npx tsx $HOME/Developer/dot-claude/statusline.ts"
+  },
+  "env": {
+    "CLAUDE_CODE_NO_FLICKER": "1"
+  }
+}
