@@ -3,7 +3,7 @@
 /**
  * Cost tracking statusline for Claude Code
  *
- * Displays: dir (branch) | model - $cost 45k/200k (23%)
+ * Displays: 📁 dir | 🌿 branch | model - $cost 45k/200k (23%)
  *
  * Uses native cost tracking from Claude Code's statusline input.
  * Falls back to OpenRouter API if OPENROUTER_API_KEY is set.
@@ -202,7 +202,7 @@ async function main(): Promise<void> {
     totalCost = state.total_cost;
   }
 
-  const location = gitBranch ? `${dirName} (${gitBranch})` : dirName;
+  const location = gitBranch ? `📁 ${dirName} | 🌿 ${gitBranch}` : `📁 ${dirName}`;
   const shortModel = shortModelName(model);
 
   let ctxStr = '';
